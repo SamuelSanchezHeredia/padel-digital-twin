@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { createApiServer } from './app.js';
 
 const servers = new Set();
@@ -78,6 +81,46 @@ afterEach(async () => {
 });
 
 describe('chat HTTP API', () => {
+  it('serves the built app, supports client-side routes, and rejects unsafe paths', async () => {
+    const staticDir = await mkdtemp(join(tmpdir(), 'padel-static-'));
+    const secretPath = join(tmpdir(), `${basename(staticDir)}-secret.txt`);
+    await mkdir(join(staticDir, 'assets'));
+    await writeFile(join(staticDir, 'index.html'), '<main>Padel app</main>');
+    await writeFile(join(staticDir, 'assets', 'app.js'), 'console.log("app")');
+    await writeFile(secretPath, 'not public');
+
+    try {
+      await withApiServer({ staticDir }, async (baseUrl) => {
+        const page = await fetch(`${baseUrl}/`);
+        expect(page.status).toBe(200);
+        expect(page.headers.get('content-type')).toContain('text/html');
+        expect(await page.text()).toContain('Padel app');
+
+        const clientRoute = await fetch(`${baseUrl}/control/luces`);
+        expect(clientRoute.status).toBe(200);
+        expect(await clientRoute.text()).toContain('Padel app');
+
+        const asset = await fetch(`${baseUrl}/assets/app.js`);
+        expect(asset.status).toBe(200);
+        expect(asset.headers.get('cache-control')).toContain('immutable');
+        expect(await asset.text()).toContain('console.log');
+
+        const missingAsset = await fetch(`${baseUrl}/assets/missing.js`);
+        expect(missingAsset.status).toBe(404);
+
+        const unsafePath = await fetch(`${baseUrl}/..%2F${basename(secretPath)}`);
+        expect(unsafePath.status).toBe(400);
+
+        const unknownApi = await fetch(`${baseUrl}/api/unknown`);
+        expect(unknownApi.status).toBe(404);
+        expect((await unknownApi.json()).error).toBe('Ruta no encontrada.');
+      });
+    } finally {
+      await rm(staticDir, { recursive: true, force: true });
+      await rm(secretPath, { force: true });
+    }
+  });
+
   it('reports configuration and serves successful provider replies', async () => {
     const fetchImpl = vi.fn(async (_url, options) => {
       const requestBody = JSON.parse(options.body);

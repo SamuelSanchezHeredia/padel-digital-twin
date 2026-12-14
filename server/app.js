@@ -1,4 +1,8 @@
 import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { extname, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ChatRequestError,
   COURT_CHAT_SYSTEM_PROMPT,
@@ -10,6 +14,19 @@ import {
 const MAX_BODY_BYTES = 16 * 1024;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_REQUESTS = 20;
+const DEFAULT_STATIC_DIR = fileURLToPath(new URL('../dist', import.meta.url));
+const CONTENT_TYPES = new Map([
+  ['.css', 'text/css; charset=utf-8'],
+  ['.html', 'text/html; charset=utf-8'],
+  ['.ico', 'image/x-icon'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.png', 'image/png'],
+  ['.svg', 'image/svg+xml'],
+  ['.webp', 'image/webp'],
+  ['.woff', 'font/woff'],
+  ['.woff2', 'font/woff2'],
+]);
 
 function sendJson(response, statusCode, payload) {
   response.writeHead(statusCode, {
@@ -140,8 +157,84 @@ async function handleChat(request, response, { apiKey, fetchImpl, isRateLimited,
   }
 }
 
-export function createApiServer({ apiKey = '', fetchImpl = fetch, logger = console } = {}) {
+async function serveStatic(request, response, url, staticDir) {
+  if (
+    !staticDir ||
+    !['GET', 'HEAD'].includes(request.method) ||
+    url.pathname === '/api' ||
+    url.pathname.startsWith('/api/')
+  ) {
+    return false;
+  }
+
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    sendJson(response, 400, { error: 'La ruta solicitada no es válida.' });
+    return true;
+  }
+
+  let filePath = resolve(staticDir, `.${pathname}`);
+  if (filePath !== staticDir && !filePath.startsWith(`${staticDir}${sep}`)) {
+    sendJson(response, 400, { error: 'La ruta solicitada no es válida.' });
+    return true;
+  }
+
+  let fileInfo;
+  try {
+    fileInfo = await stat(filePath);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+
+  if (!fileInfo?.isFile()) {
+    if (extname(pathname)) {
+      sendJson(response, 404, { error: 'Ruta no encontrada.' });
+      return true;
+    }
+
+    filePath = resolve(staticDir, 'index.html');
+    fileInfo = await stat(filePath);
+    if (!fileInfo.isFile()) {
+      sendJson(response, 404, { error: 'Ruta no encontrada.' });
+      return true;
+    }
+  }
+
+  const extension = extname(filePath);
+  const isAsset = relative(staticDir, filePath).startsWith(`assets${sep}`);
+  response.writeHead(200, {
+    'Content-Type': CONTENT_TYPES.get(extension) || 'application/octet-stream',
+    'Cache-Control': isAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+  });
+
+  if (request.method === 'HEAD') {
+    response.end();
+    return true;
+  }
+
+  const stream = createReadStream(filePath);
+  stream.on('error', (error) => {
+    if (!response.headersSent) {
+      sendJson(response, 500, { error: 'No se pudo cargar el archivo solicitado.' });
+    } else {
+      response.destroy(error);
+    }
+  });
+  stream.pipe(response);
+  return true;
+}
+
+export function createApiServer({
+  apiKey = '',
+  fetchImpl = fetch,
+  logger = console,
+  staticDir = process.env.NODE_ENV === 'production' ? DEFAULT_STATIC_DIR : null,
+} = {}) {
   const isRateLimited = createRateLimiter();
+  const resolvedStaticDir = staticDir ? resolve(staticDir) : null;
 
   return createServer((request, response) => {
     const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
@@ -156,6 +249,13 @@ export function createApiServer({ apiKey = '', fetchImpl = fetch, logger = conso
       return;
     }
 
-    sendJson(response, 404, { error: 'Ruta no encontrada.' });
+    void serveStatic(request, response, url, resolvedStaticDir)
+      .then((served) => {
+        if (!served) sendJson(response, 404, { error: 'Ruta no encontrada.' });
+      })
+      .catch((error) => {
+        logger.error('Unable to serve frontend assets:', error);
+        sendJson(response, 500, { error: 'No se pudo cargar la aplicación.' });
+      });
   });
 }

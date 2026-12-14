@@ -204,6 +204,16 @@ Edita `.env` y sustituye el valor de `GROQ_API_KEY` por la clave nueva. No publi
 
 `npm run dev` inicia Vite y el servidor Node local en paralelo; Node vigila los archivos del servidor y lo reinicia cuando cambian. Si ya tenías una sesión de desarrollo abierta antes de activar la recarga, detén y vuelve a ejecutar `npm run dev` una vez. Vite reenvía `/api/chat` al servidor, que incorpora las instrucciones de alcance, limita el tamaño del historial y las peticiones y llama a Groq con el modelo `openai/gpt-oss-20b`. La conversación no se guarda al cerrar o recargar la página. Para despliegues de producción también se necesita alojar el servidor Node y enrutar `/api` hacia él; no basta con publicar el contenido estático de `dist/`.
 
+### Despliegue en Render desde GitHub
+
+El repositorio incluye [`render.yaml`](./render.yaml) para desplegar la aplicación completa como un único servicio web: Render compila el frontend y el servidor Node sirve tanto la web como la API. GitHub Pages por sí solo no puede ejecutar el backend ni proteger la clave de Groq.
+
+1. Sube el repositorio a GitHub.
+2. En Render, crea un **Blueprint** y conecta este repositorio. Render detectará `render.yaml` y propondrá el servicio.
+3. Antes de desplegar, introduce una clave Groq nueva en la variable secreta `GROQ_API_KEY` del servicio. No la añadas a Git ni a `render.yaml`.
+4. Crea el servicio. Render instalará dependencias, ejecutará el build y publicará la URL; las siguientes actualizaciones de la rama conectada se desplegarán automáticamente.
+5. Comprueba que `https://<tu-servicio>.onrender.com/api/health` responde con `ok: true`. Para que el chat también esté configurado debe indicar `configured: true`.
+
 ### Clima y climatización
 
 El panel meteorológico permite buscar la ciudad del club y consulta Open-Meteo cada diez minutos. Muestra temperatura, humedad, sensación térmica, punto de rocío, precipitación, viento, nubosidad, presión, descripción del tiempo, ubicación y hora de observación. Los datos exteriores se identifican como reales o como referencia simulada; ante un error se conserva la última observación válida y se indica que puede estar desactualizada.
